@@ -81,10 +81,30 @@ pub fn disable_hardware_interrupts() {
 	}
 }
 
+pub fn are_interrupts_enabled() -> bool {
+	let eflags: u32;
+	unsafe {
+		// pushfd pushes EFLAGS on the stack
+		core::arch::asm!(
+			"pushfd",
+			"pop {0}",
+			out(reg) eflags,
+		);
+	}
+	(eflags & (1 << 9)) != 0
+}
+
 /// Temporarily disables interrupts then runs `func`
 pub fn without_interrupts<T>(func: impl FnOnce() -> T) -> T {
-	disable_hardware_interrupts();
+	let were_enabled = are_interrupts_enabled();
+
+	if were_enabled {
+		disable_hardware_interrupts();
+	}
 	let res = func();
-	enable_hardware_interrupts();
+	if were_enabled {
+		enable_hardware_interrupts();
+	}
+
 	res
 }
