@@ -53,10 +53,6 @@ pub fn init(magic_number: u32, multiboot_info_ptr: u32) {
 	// Safety: GDT is initialized
 	unsafe { idt::init_idt() };
 
-	// enables CPU hardware interrupts (e.g. keyboard keys)
-	// Safety: IDT is initialized
-	unsafe { enable_hardware_interrupts() };
-
 	let multiboot_info_ptr = unsafe { &*(multiboot_info_ptr as *const MultibootInfo) };
 	init_physical_memory(multiboot_info_ptr);
 
@@ -68,6 +64,9 @@ pub fn init(magic_number: u32, multiboot_info_ptr: u32) {
 	}
 
 	init_virtual_allocator();
+
+	// enables CPU hardware interrupts (e.g. keyboard keys)
+	enable_hardware_interrupts();
 }
 
 /// Prints the panic info and enters an infinite loop
