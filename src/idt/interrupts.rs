@@ -8,7 +8,7 @@ use crate::paging::page_fault::page_fault_interrupt_handler;
 use crate::println;
 
 /// Initialize our interrupt handlers
-pub fn init_interrupt_handlers() {
+pub(crate) fn init_interrupt_handlers() {
 	register_standard_interrupt(Interrupt::Breakpoint, breakpoint_interrupt_handler);
 	register_standard_interrupt(Interrupt::Keyboard, keyboard_interrupt_handler);
 
@@ -68,7 +68,7 @@ pub enum Interrupt {
 /// Enables CPU hardware interrupts (e.g. keyboard keys)
 ///
 /// SAFETY: IDT must be initialized
-pub unsafe fn enable_hardware_interrupts() {
+pub fn enable_hardware_interrupts() {
 	unsafe {
 		core::arch::asm!("sti");
 	}
@@ -79,4 +79,12 @@ pub fn disable_hardware_interrupts() {
 	unsafe {
 		core::arch::asm!("cli");
 	}
+}
+
+/// Temporarily disables interrupts then runs `func`
+pub fn without_interrupts<T>(func: impl FnOnce() -> T) -> T {
+	disable_hardware_interrupts();
+	let res = func();
+	enable_hardware_interrupts();
+	res
 }
