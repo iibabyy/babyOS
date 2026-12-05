@@ -27,6 +27,7 @@ use crate::idt::interrupts::{
 	disable_hardware_interrupts,
 	enable_hardware_interrupts,
 };
+pub use crate::idt::interrupts::without_interrupts;
 use crate::paging::page_directory::enable_paging;
 use crate::paging::{
 	GRUB_MULTIBOOT_MAGIC,
