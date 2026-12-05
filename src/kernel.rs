@@ -14,7 +14,7 @@ use kernel::println;
 pub extern "C" fn _entrypoint(magic_number: u32, multiboot_info_ptr: u32) -> ! {
 	kernel::init(magic_number, multiboot_info_ptr);
 
-	kernel::without_interrupts(test_heap_allocation);
+	test_heap_allocation();
 
 	kernel::shell_loop();
 }

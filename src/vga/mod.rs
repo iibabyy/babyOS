@@ -8,7 +8,6 @@ mod screens;
 use core::fmt::Write;
 
 use lazy_static::lazy_static;
-use spin::Mutex;
 use volatile::Volatile;
 
 pub use self::buffer::{
@@ -27,10 +26,11 @@ pub use self::screens::{
 	handle_shortcut_switch_screen,
 	switch_screen,
 };
+use crate::shared::IrqMutex;
 
 lazy_static! {
 	/// Global [VgaScreen] protected by a [Mutex] to write to the VGA screen
-	pub static ref GLOBAL_VGA_SCREEN: Mutex<VgaScreen> = {
+	pub static ref GLOBAL_VGA_SCREEN: IrqMutex<VgaScreen> = {
 
 		let mut writer = VgaScreen {
 			column_position: 0,
@@ -41,7 +41,7 @@ lazy_static! {
 
 		writer.clear();
 
-		Mutex::new(writer)
+		IrqMutex::new(writer)
 	};
 }
 

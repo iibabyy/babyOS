@@ -2,6 +2,12 @@ use core::arch::asm;
 
 use modular_bitfield::Specifier;
 
+mod irq_mutex;
+pub use irq_mutex::{
+	IrqMutex,
+	IrqMutexGuard,
+};
+
 /// x86 privilege ring level
 #[derive(Specifier, Clone, Copy, PartialEq, Eq)]
 #[bits = 2]

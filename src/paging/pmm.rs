@@ -1,7 +1,7 @@
-use spin::Mutex;
+use crate::shared::IrqMutex;
 
-pub static PHYSICAL_ALLOCATOR: Mutex<FrameAllocator> =
-	Mutex::new(FrameAllocator::new_with_every_frame_reserved());
+pub static PHYSICAL_ALLOCATOR: IrqMutex<FrameAllocator> =
+	IrqMutex::new(FrameAllocator::new_with_every_frame_reserved());
 
 pub(crate) const FRAME_SIZE: usize = 4096;
 pub(crate) const TOTAL_FRAMES: usize = 1_048_576; // 4GB / 4096
