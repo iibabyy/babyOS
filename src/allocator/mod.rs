@@ -2,8 +2,6 @@ mod linked_list;
 
 use core::alloc::GlobalAlloc;
 
-use spin::Mutex;
-
 use crate::allocator::linked_list::{
 	LinkedListAllocator,
 	ListNode,
@@ -13,6 +11,7 @@ use crate::paging::pmm::{
 	FRAME_SIZE,
 	kmalloc,
 };
+use crate::shared::IrqMutex;
 
 #[global_allocator]
 pub static VIRTUAL_ALLOCATOR: LockedHeap = LockedHeap::empty();
@@ -28,11 +27,11 @@ const HEAP_START_ADDRESS: usize = 0xd000_0000;
 const HEAP_SIZE: usize = 128 * 1024; // 100 MB
 
 #[repr(transparent)]
-pub struct LockedHeap(pub Mutex<LinkedListAllocator>);
+pub struct LockedHeap(pub IrqMutex<LinkedListAllocator>);
 
 impl LockedHeap {
 	pub const fn empty() -> Self {
-		Self(Mutex::new(LinkedListAllocator::new()))
+		Self(IrqMutex::new(LinkedListAllocator::new()))
 	}
 }
 
