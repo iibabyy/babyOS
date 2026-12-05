@@ -62,7 +62,7 @@ pub fn test_heap_allocation() {
 	{
 		// 5. Test Memory Churn (Deallocation)
 		// If your `dealloc` is broken, this loop will exhaust a small kernel heap quickly.
-		for i in 0..10_000 {
+		for i in 0..20_000 {
 			let x = Box::new(i);
 			assert_eq!(*x, i);
 		}
