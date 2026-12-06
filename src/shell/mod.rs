@@ -63,8 +63,8 @@ pub fn add_char_to_command_buffer(c: u8) {
 		match c {
 			b'\x08' => {
 				if COMMAND_LENGTH > 0 {
-					COMMAND_BUFFER[COMMAND_LENGTH] = 0;
 					COMMAND_LENGTH -= 1;
+					COMMAND_BUFFER[COMMAND_LENGTH] = 0;
 				}
 			}
 
