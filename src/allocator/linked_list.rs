@@ -18,6 +18,19 @@
 use core::alloc::Layout;
 use core::ops::Range;
 
+/// Free list usage, as returned by [LinkedListAllocator::stats]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreeListStats {
+	/// Free bytes, summed over all free blocks
+	pub free_bytes: usize,
+
+	/// Number of free blocks
+	pub free_blocks: usize,
+
+	/// Size of the largest free block
+	pub largest_free_block: usize,
+}
+
 /// Allocator that keeps the free blocks of the heap in a linked list sorted by address
 pub struct LinkedListAllocator {
 	head: Option<*mut ListNode>,
@@ -30,15 +43,6 @@ impl LinkedListAllocator {
 		Self {
 			head: None,
 		}
-	}
-
-	/// Initialize the allocator
-	///
-	/// # Safety
-	///  - `heap_start_vaddr..heap_start_vaddr + heap_size` must be a valid, mapped and unused
-	///    memory region
-	pub unsafe fn init(&mut self, heap_start_vaddr: usize, heap_size: usize) {
-		self.add_free_region(heap_start_vaddr, heap_size);
 	}
 
 	/// Adds a memory region to the list
@@ -150,6 +154,26 @@ impl LinkedListAllocator {
 
 		// No space left
 		None
+	}
+
+	/// Walks the free list and sums up its blocks
+	pub fn stats(&self) -> FreeListStats {
+		let mut stats = FreeListStats {
+			free_bytes: 0,
+			free_blocks: 0,
+			largest_free_block: 0,
+		};
+
+		let mut current = self.head;
+		while let Some(current_ptr) = current {
+			let node = unsafe { &*current_ptr };
+			stats.free_bytes += node.size;
+			stats.free_blocks += 1;
+			stats.largest_free_block = stats.largest_free_block.max(node.size);
+			current = node.next;
+		}
+
+		stats
 	}
 
 	/// Points `prev.next` to `replacement`, or the head of the list if `prev` is None
