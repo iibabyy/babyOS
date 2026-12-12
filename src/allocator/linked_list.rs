@@ -1,5 +1,24 @@
-use core::alloc::Layout;
+//! Free-list allocator for the kernel heap
+//!
+//! Each free block of the heap starts with a [ListNode] that stores the size of the block and a
+//! pointer to the next free block. The nodes form a linked list sorted by address.
+//!
+//! To allocate, we walk the list and use the first block that can hold the requested size at the
+//! requested alignment. The bytes left before and after the allocation stay in the list as smaller
+//! free blocks.
+//!
+//! To free, we insert the block back at its place in the address order and merge it with the
+//! previous and next free blocks when they are adjacent. Freeing every allocation gives back the
+//! single block the heap started with.
+//!
+//! Every block, allocated or free, is at least `size_of::<ListNode>()` bytes and its size is a
+//! multiple of `align_of::<ListNode>()`, so any block can hold a [ListNode] once it is freed (cf.
+//! [aligned_block_size]).
 
+use core::alloc::Layout;
+use core::ops::Range;
+
+/// Allocator that keeps the free blocks of the heap in a linked list sorted by address
 pub struct LinkedListAllocator {
 	head: Option<*mut ListNode>,
 }
@@ -16,81 +35,160 @@ impl LinkedListAllocator {
 	/// Initialize the allocator
 	///
 	/// # Safety
-	///  - `heap_start` and `heap_address` must design a valid and unused memory region
+	///  - `heap_start_vaddr..heap_start_vaddr + heap_size` must be a valid, mapped and unused
+	///    memory region
 	pub unsafe fn init(&mut self, heap_start_vaddr: usize, heap_size: usize) {
 		self.add_free_region(heap_start_vaddr, heap_size);
 	}
 
-	/// Add a memory region to the list
+	/// Adds a memory region to the list
+	///
+	/// The region is inserted at its place in the address order, then merged with the previous
+	/// and next free blocks if they are adjacent.
+	///
+	/// Panics if the region overlaps a block that is already free, which happens on a double free.
 	pub fn add_free_region(&mut self, vaddr: usize, size: usize) {
 		// make sure the region can hold a ListNode
-		assert!(size >= align_of::<ListNode>());
+		assert!(vaddr.is_multiple_of(align_of::<ListNode>()));
 		assert!(size >= size_of::<ListNode>());
+		assert!(size.is_multiple_of(align_of::<ListNode>()));
 
-		let mut node = ListNode::new(size);
+		let end_vaddr = vaddr + size;
 
-		// put `self.head` into `node.next`
-		node.next = self.head;
+		// find the free blocks right before and right after the region
+		let mut prev: Option<*mut ListNode> = None;
+		let mut next = self.head;
+		while let Some(next_ptr) = next {
+			if next_ptr as usize >= vaddr {
+				break;
+			}
+			prev = Some(next_ptr);
+			next = unsafe { (*next_ptr).next };
+		}
 
-		// store `node` at address `addr`
-		let node_addr = vaddr as *mut ListNode;
-		let adjusted_addr = align_up(node_addr as usize, align_of::<ListNode>()) as *mut ListNode;
-		unsafe { core::ptr::write(adjusted_addr, node) };
+		assert!(
+			prev.is_none_or(|prev_ptr| unsafe { (*prev_ptr).end_vaddr() } <= vaddr)
+				&& next.is_none_or(|next_ptr| end_vaddr <= next_ptr as usize),
+			"freed region {vaddr:#x}..{end_vaddr:#x} overlaps a free block, probably a double free"
+		);
 
-		self.head = Some(adjusted_addr)
+		let mut node = ListNode {
+			size,
+			next,
+		};
+
+		// merge the next block into the region if it starts where the region ends
+		if let Some(next_ptr) = next
+			&& next_ptr as usize == end_vaddr
+		{
+			let next_node = unsafe { *next_ptr };
+			node.size += next_node.size;
+			node.next = next_node.next;
+		}
+
+		// merge the region into the previous block if that block ends where the region starts
+		if let Some(prev_ptr) = prev {
+			let prev_node = unsafe { &mut *prev_ptr };
+			if prev_node.end_vaddr() == vaddr {
+				prev_node.size += node.size;
+				prev_node.next = node.next;
+				return;
+			}
+		}
+
+		// Safety: the region is free, aligned for a ListNode and large enough to hold one
+		let node_ptr = unsafe { write_node(vaddr, node) };
+		self.replace_link(prev, Some(node_ptr));
 	}
 
-	pub fn take_free_region(&mut self, layout: core::alloc::Layout) -> Option<*mut u8> {
-		// ensure the size is at least `size_of::<ListNode>()`
-		let adjusted_size = layout.size().max(size_of::<ListNode>());
-		let adjusted_layout = Layout::from_size_align(adjusted_size, layout.align()).unwrap();
+	/// Takes a block that fits `layout` out of the list
+	///
+	/// Returns None if no free block is large enough.
+	///
+	/// We use the first block that fits (cf. [ListNode::fit]). The bytes left before and after the
+	/// allocation stay in the list as smaller free blocks.
+	pub fn take_free_region(&mut self, layout: Layout) -> Option<*mut u8> {
+		let (size, align) = aligned_block_size(layout)?;
 
-		let mut current_option = self.head;
-		let mut prev_option: Option<*mut ListNode> = None;
+		let mut prev: Option<*mut ListNode> = None;
+		let mut current = self.head;
 
-		while let Some(current_ptr) = current_option {
-			let current = unsafe { &mut *current_ptr };
+		while let Some(current_ptr) = current {
+			let node = unsafe { &mut *current_ptr };
 
-			// try to split
-			if let Some(addr) = current.split(adjusted_layout) {
-				// if there is no memory left in the node (perfect fit), remove it
-				if current.size == 0 {
-					self.remove_current_node(current, prev_option);
+			if let Some(allocation) = node.fit(size, align) {
+				let prefix_size = allocation.start - node.start_vaddr();
+				let suffix_size = node.end_vaddr() - allocation.end;
+
+				// the free bytes after the allocation become a new block
+				let after = if suffix_size > 0 {
+					let suffix = ListNode {
+						size: suffix_size,
+						next: node.next,
+					};
+					// Safety: `fit` keeps the suffix large enough to hold a ListNode
+					Some(unsafe { write_node(allocation.end, suffix) })
+				} else {
+					node.next
+				};
+
+				if prefix_size > 0 {
+					// the free bytes before the allocation stay in `node`
+					node.size = prefix_size;
+					node.next = after;
+				} else {
+					// the allocation starts at `node` itself, so we unlink it
+					self.replace_link(prev, after);
 				}
-				return Some(addr);
+
+				return Some(allocation.start as *mut u8);
 			}
 
-			prev_option = Some(current_ptr);
-			current_option = current.next;
+			prev = Some(current_ptr);
+			current = node.next;
 		}
 
 		// No space left
 		None
 	}
 
-	fn remove_current_node(&mut self, current: &mut ListNode, prev_option: Option<*mut ListNode>) {
-		if let Some(prev_ptr) = prev_option {
-			unsafe { (*prev_ptr).next = current.next };
+	/// Points `prev.next` to `replacement`, or the head of the list if `prev` is None
+	fn replace_link(&mut self, prev: Option<*mut ListNode>, replacement: Option<*mut ListNode>) {
+		if let Some(prev_ptr) = prev {
+			unsafe { (*prev_ptr).next = replacement };
 		} else {
-			self.head = current.next;
+			self.head = replacement;
 		}
 	}
 }
 
+/// Returns the `(size, align)` of the block we use for `layout`
+///
+/// The block is at least `size_of::<ListNode>()` bytes, and its size and alignment are multiples
+/// of `align_of::<ListNode>()`, so it can hold a [ListNode] once freed.
+///
+/// The heap calls it when allocating and when freeing, so a freed block always has the size it
+/// was allocated with.
+///
+/// Returns None if the size overflows.
+pub fn aligned_block_size(layout: Layout) -> Option<(usize, usize)> {
+	let align = layout.align().max(align_of::<ListNode>());
+	let min_size = layout.size().max(size_of::<ListNode>());
+	let size = checked_align_up(min_size, align_of::<ListNode>())?;
+	Some((size, align))
+}
+
+/// Header of a free block, stored in the first bytes of the block itself
 #[derive(Debug, Clone, Copy)]
 pub struct ListNode {
+	/// Size of the whole free block, header included
 	pub size: usize,
+
+	/// Next free block, at a higher address
 	pub next: Option<*mut ListNode>,
 }
 
 impl ListNode {
-	pub const fn new(size: usize) -> Self {
-		Self {
-			size,
-			next: None,
-		}
-	}
-
 	pub fn start_vaddr(&self) -> usize {
 		self as *const Self as usize
 	}
@@ -99,27 +197,42 @@ impl ListNode {
 		self.start_vaddr() + self.size
 	}
 
-	fn split(&mut self, layout: Layout) -> Option<*mut u8> {
-		let size = layout.size().max(size_of::<ListNode>());
+	/// Returns where an allocation of `size` bytes aligned to `align` fits in this block
+	///
+	/// Returns None if the allocation doesn't fit, or if it would leave fewer than
+	/// `size_of::<ListNode>()` bytes before or after it. Those bytes could not hold a [ListNode],
+	/// so they would be lost.
+	fn fit(&self, size: usize, align: usize) -> Option<Range<usize>> {
+		let block = self.start_vaddr()..self.end_vaddr();
 
-		let alloc_end = self.end_vaddr();
-		let alloc_start = align_down(alloc_end - size, layout.align());
+		let mut start = checked_align_up(block.start, align)?;
+		if start != block.start && start - block.start < size_of::<ListNode>() {
+			start = checked_align_up(block.start + size_of::<ListNode>(), align)?;
+		}
 
-		if alloc_start < self.start_vaddr() {
+		let end = start.checked_add(size)?;
+		if end > block.end {
 			return None;
 		}
 
-		let split_node_size = alloc_start - self.start_vaddr();
-
-		if split_node_size < size_of::<ListNode>() {
-			// TODO: return the whole block
+		let suffix_size = block.end - end;
+		if suffix_size != 0 && suffix_size < size_of::<ListNode>() {
 			return None;
 		}
 
-		self.size = split_node_size;
-
-		return Some(alloc_start as *mut u8);
+		Some(start..end)
 	}
+}
+
+/// Writes `node` at `vaddr` and returns a pointer to it
+///
+/// # Safety
+///  - `vaddr` must be aligned for a [ListNode] and point to at least `size_of::<ListNode>()` bytes
+///    of free heap memory
+unsafe fn write_node(vaddr: usize, node: ListNode) -> *mut ListNode {
+	let node_ptr = vaddr as *mut ListNode;
+	unsafe { core::ptr::write(node_ptr, node) };
+	node_ptr
 }
 
 /// Align `addr` downwards to `align`
@@ -131,7 +244,10 @@ pub const fn align_down(addr: usize, align: usize) -> usize {
 
 /// Align `addr` upwards to `align`
 ///
-/// `align` must be a power of 2
-pub const fn align_up(addr: usize, align: usize) -> usize {
-	align_down(addr + align - 1, align)
+/// `align` must be a power of 2. Returns None if the result overflows.
+pub const fn checked_align_up(addr: usize, align: usize) -> Option<usize> {
+	match addr.checked_add(align - 1) {
+		Some(addr) => Some(align_down(addr, align)),
+		None => None,
+	}
 }

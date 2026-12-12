@@ -4,7 +4,7 @@ use core::alloc::GlobalAlloc;
 
 use crate::allocator::linked_list::{
 	LinkedListAllocator,
-	ListNode,
+	aligned_block_size,
 };
 use crate::paging::page_directory::PageDirectory;
 use crate::paging::pmm::{
@@ -43,7 +43,9 @@ unsafe impl GlobalAlloc for LockedHeap {
 	}
 
 	unsafe fn dealloc(&self, ptr: *mut u8, layout: core::alloc::Layout) {
-		let size = layout.size().max(size_of::<ListNode>());
+		let Some((size, _)) = aligned_block_size(layout) else {
+			return;
+		};
 
 		let mut allocator = self.0.lock();
 		allocator.add_free_region(ptr as usize, size);
