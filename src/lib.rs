@@ -22,6 +22,14 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 
 use crate::allocator::init_virtual_allocator;
+pub use crate::allocator::{
+	HeapStats,
+	heap_stats,
+	vbrk,
+	vfree,
+	vmalloc,
+	vsize,
+};
 pub use crate::gdt::dump::dump_kernel_stack;
 use crate::idt::interrupts::{
 	disable_hardware_interrupts,
