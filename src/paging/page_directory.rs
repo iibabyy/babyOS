@@ -14,7 +14,10 @@ use modular_bitfield::{
 	bitfield,
 };
 
-use crate::paging::pmm::kmalloc;
+use crate::paging::pmm::{
+	kfree,
+	kmalloc,
+};
 
 pub const PAGE_TABLES_ADDRESS: usize = 0xFFC00000;
 
@@ -71,17 +74,21 @@ impl PageDirectory {
 	/// Connects a virtual address to a physical address
 	///
 	/// This function assumes that paging is enabled and `self.backdoor` is initialized.
-	///  
+	///
+	/// Returns false if there is no [PageTable] for `virtual_addr` yet, and no free page frame
+	/// left to create one. Nothing changes in that case.
+	///
 	/// # Safety:
 	///  - Paging must be turned on
 	///  - `setup_directory_backdoor` must have been called
 	///  - `physical_addr` must point to a valid, allocated physical address
+	#[must_use]
 	pub(crate) unsafe fn map_page(
 		virtual_addr: u32,
 		physical_addr: u32,
 		is_user_space: bool,
 		is_writable: bool,
-	) {
+	) -> bool {
 		// cut the virtual address in the following way:
 		//  - 10 first bits: directory offset
 		//  - 10 middle bits: table offset
@@ -92,8 +99,10 @@ impl PageDirectory {
 		let directory = unsafe { Self::backdoor_directory() };
 
 		// if there is no table at dir_offset, create one
-		if !directory[dir_offset].flags().is_present() {
-			unsafe { directory.allocate_table_at(dir_offset) };
+		if !directory[dir_offset].flags().is_present()
+			&& !unsafe { directory.allocate_table_at(dir_offset) }
+		{
+			return false;
 		}
 
 		let backdoor_table = unsafe { directory.get_page_table(dir_offset) };
@@ -109,8 +118,17 @@ impl PageDirectory {
 		unsafe {
 			asm!("invlpg [{}]", in(reg) virtual_addr);
 		}
+
+		true
 	}
 
+	/// Disconnects a virtual address from its physical page frame
+	///
+	/// Returns the address of the physical page frame, or None if the page was not mapped
+	///
+	/// If the [PageTable] has no mapped page left, we free it, except for the first one, which
+	/// holds the identity mapping
+	///
 	/// # Safety:
 	///  - Paging must be turned on
 	///  - `setup_directory_backdoor` must have been called
@@ -125,6 +143,10 @@ impl PageDirectory {
 		}
 
 		let backdoor_table = unsafe { directory.get_page_table(dir_offset) };
+		if !backdoor_table[table_offset].flags().is_present() {
+			return None;
+		}
+
 		let physical_addr = backdoor_table[table_offset].physical_addr();
 
 		backdoor_table[table_offset].clear();
@@ -132,17 +154,26 @@ impl PageDirectory {
 		// invlpg (Invalidate Page) tells the CPU we changed the mapping for this virtual address
 		unsafe { asm!("invlpg [{}]", in(reg) virtual_addr) };
 
+		if dir_offset != 0 && backdoor_table.is_empty() {
+			unsafe { directory.free_table_at(dir_offset) };
+		}
+
 		Some(physical_addr)
 	}
 
 	/// Allocate a [PageTable] and set a pointer to it at `backdoor_directory()[dir_index]`
 	///
+	/// Returns false if there is no free page frame left for the [PageTable]
+	///
 	/// # Safety:
 	///  - Paging must be turned on
 	///  - [PageDirectory::setup_directory_backdoor] must have been called
 	///  - `self` must have been created using [PageDirectory::backdoor_directory]
-	unsafe fn allocate_table_at(&mut self, dir_index: usize) {
-		let table_physical_address = kmalloc().expect("Out of memory");
+	#[must_use]
+	unsafe fn allocate_table_at(&mut self, dir_index: usize) -> bool {
+		let Some(table_physical_address) = kmalloc() else {
+			return false;
+		};
 
 		let flags = PageEntryFlags::new()
 			.with_is_present(true)
@@ -161,6 +192,29 @@ impl PageDirectory {
 		unsafe {
 			core::ptr::write_bytes(backdoored_table as *mut PageTable, 0, 1);
 		};
+
+		true
+	}
+
+	/// Clears the pointer at `backdoor_directory()[dir_index]` and frees its [PageTable]
+	///
+	/// # Safety:
+	///  - Paging must be turned on
+	///  - [PageDirectory::setup_directory_backdoor] must have been called
+	///  - `self` must have been created using [PageDirectory::backdoor_directory]
+	///  - no page of the [PageTable] may be mapped
+	unsafe fn free_table_at(&mut self, dir_index: usize) {
+		let table_physical_address = self.table_pointers[dir_index].physical_addr();
+		let backdoored_table = unsafe { self.get_page_table(dir_index) } as *const PageTable;
+
+		self.table_pointers[dir_index].clear();
+
+		// the CPU caches address translations (TLB), and may still translate the backdoor address
+		// of the table to the freed frame. A new table at `dir_index` would then be cleared and
+		// filled through the freed frame, so we invalidate it
+		unsafe { asm!("invlpg [{}]", in(reg) backdoored_table) };
+
+		kfree(table_physical_address);
 	}
 
 	/// Creates a backdoor to the [PageDirectory] by making the last [PagePointer] of the
@@ -268,6 +322,11 @@ impl PageTable {
 		Self {
 			physical_page_pointers: [PagePointer::zeroed(); 1024],
 		}
+	}
+
+	/// Returns true if no [PagePointer] of the table is present
+	pub fn is_empty(&self) -> bool {
+		self.physical_page_pointers.iter().all(|pointer| !pointer.flags().is_present())
 	}
 }
 

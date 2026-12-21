@@ -37,6 +37,7 @@ use crate::idt::interrupts::{
 };
 pub use crate::idt::interrupts::without_interrupts;
 use crate::paging::page_directory::enable_paging;
+pub use crate::paging::pmm::with_free_frames;
 use crate::paging::{
 	GRUB_MULTIBOOT_MAGIC,
 	MultibootInfo,

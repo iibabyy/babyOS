@@ -14,6 +14,7 @@ use kernel::{
 	vfree,
 	vmalloc,
 	vsize,
+	with_free_frames,
 };
 
 /// First rust function called by the link.ld file
@@ -23,6 +24,7 @@ pub extern "C" fn _entrypoint(magic_number: u32, multiboot_info_ptr: u32) -> ! {
 
 	test_heap_allocation();
 	test_virtual_allocator();
+	test_vbrk_out_of_memory();
 
 	kernel::shell_loop();
 }
@@ -79,6 +81,65 @@ pub fn test_virtual_allocator() {
 	assert_eq!(vbrk(0), Some(brk0));
 
 	println!("[+] All virtual allocator tests passed!");
+}
+
+/// Runs out of physical memory while vbrk needs a new page table, and checks that vbrk fails
+/// without panicking and gives back every frame it took
+///
+/// Note: test_virtual_allocator leaves the vbrk region empty, so its page table is freed and the
+/// first page needs a new one
+pub fn test_vbrk_out_of_memory() {
+	// the pages, plus one frame for their page table
+	const PAGES: usize = 3;
+	const BYTES: isize = (PAGES * 4096) as isize;
+
+	let brk0 = vbrk(0).expect("vbrk(0) failed");
+
+	for count in 0..=PAGES {
+		let (result, free_frames) = with_free_frames(count, || vbrk(BYTES));
+		assert!(
+			result.is_none(),
+			"{PAGES} pages and their page table need more than {count} frames"
+		);
+		assert_eq!(free_frames, count, "vbrk must free the frames it took before failing");
+		assert_eq!(vbrk(0), Some(brk0));
+	}
+
+	let (result, free_frames) = with_free_frames(PAGES + 1, || vbrk(BYTES));
+	assert_eq!(result, Some(brk0));
+	assert_eq!(free_frames, 0);
+
+	let (result, free_frames) = with_free_frames(0, || vbrk(-BYTES));
+	assert_eq!(result, Some(unsafe { brk0.add(PAGES * 4096) }));
+	assert_eq!(free_frames, PAGES + 1, "shrinking must free the pages and their page table");
+
+	// vbrk takes the two lowest free frames for a page and its page table, and gives them back on
+	// shrink. A full heap then takes both to grow by two pages, so the next vbrk puts its page
+	// table in another frame. If the backdoor address of the old page table still led to its
+	// frame, vbrk would clear and fill the new page table in heap memory
+	let stats = heap_stats();
+	assert_eq!(stats.free_blocks, 1);
+	let full_heap: Vec<u8> = Vec::with_capacity(stats.largest_free_block);
+	assert_eq!(heap_stats().free_bytes, 0);
+
+	assert_eq!(vbrk(4096), Some(brk0));
+	assert_eq!(vbrk(-4096), Some(unsafe { brk0.add(4096) }));
+
+	// two pages, with the header
+	const SIZE: usize = 8000;
+	let data = vmalloc(SIZE).expect("heap growth failed");
+	assert_eq!(heap_stats().mapped_bytes, stats.mapped_bytes + 2 * 4096);
+	unsafe { data.write_bytes(0xaa, SIZE) };
+
+	assert_eq!(vbrk(4096), Some(brk0));
+	unsafe { brk0.write_bytes(0x11, 4096) };
+	assert!((0..SIZE).all(|i| unsafe { data.add(i).read() } == 0xaa), "vbrk wrote into the heap");
+
+	assert_eq!(vbrk(-4096), Some(unsafe { brk0.add(4096) }));
+	assert!(unsafe { vfree(data) });
+	drop(full_heap);
+
+	println!("[+] All out of memory tests passed!");
 }
 
 pub fn test_heap_allocation() {

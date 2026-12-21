@@ -27,6 +27,46 @@ pub fn kfree(physical_address: u32) {
 	PHYSICAL_ALLOCATOR.lock().deallocate_physical_frame(physical_address);
 }
 
+/// Runs `f` with only `count` free frames left, to test what happens when physical memory runs
+/// out
+///
+/// We mark every other free frame as used before calling `f`, and free them again after.
+///
+/// Returns what `f` returns, and the number of frames that were still free when it returned
+///
+/// Note: the heap may need a frame to grow, so `f` should not allocate from it
+pub fn with_free_frames<R>(count: usize, f: impl FnOnce() -> R) -> (R, usize) {
+	// one bit for each frame we hide from `f`
+	let mut hidden = alloc::vec![0u32; BITMAP_LENGTH];
+
+	let mut allocator = PHYSICAL_ALLOCATOR.lock();
+	let mut kept = 0;
+	for (block, hidden) in allocator.bitmap.iter_mut().zip(hidden.iter_mut()) {
+		let mut free = !*block;
+
+		// keep the lowest free frames of the block until we have kept `count` frames
+		while free != 0 && kept < count {
+			free &= free - 1;
+			kept += 1;
+		}
+
+		*hidden = free;
+		*block |= free;
+	}
+	drop(allocator);
+
+	let result = f();
+
+	let mut allocator = PHYSICAL_ALLOCATOR.lock();
+	let mut free_frames = 0;
+	for (block, hidden) in allocator.bitmap.iter_mut().zip(&hidden) {
+		free_frames += (!*block).count_ones() as usize;
+		*block &= !hidden;
+	}
+
+	(result, free_frames)
+}
+
 pub struct FrameAllocator {
 	/// 0 = free, 1 = used.
 	bitmap: [u32; BITMAP_LENGTH],

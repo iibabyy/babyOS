@@ -340,27 +340,44 @@ pub fn vbrk(increment: isize) -> Option<NonNull<u8>> {
 
 /// Maps a zeroed physical frame at each page of `pages`
 ///
-/// Returns false if there is no free frame left. In that case, we unmap the pages mapped by this
-/// call and free their frames, so nothing changes.
-///
-/// Like [PageDirectory::map_page], it panics if there is no frame left for a new page table.
+/// Returns false if physical memory runs out. In that case, we unmap the pages mapped by this call
+/// and free their frames, and [PageDirectory::unmap_page] frees the page tables they leave empty,
+/// so nothing changes.
 ///
 /// # Safety
 ///  - Paging must be turned on
 ///  - `pages` must be page-aligned, and none of its pages may be mapped
 unsafe fn map_new_pages(pages: Range<usize>) -> bool {
 	for vaddr in pages.clone().step_by(FRAME_SIZE) {
-		let Some(frame) = kmalloc() else {
+		if !unsafe { map_new_page(vaddr) } {
+			// Safety: this call mapped the pages before `vaddr`, and nothing uses them yet
 			unsafe { unmap_pages(pages.start..vaddr) };
 			return false;
-		};
-
-		unsafe {
-			PageDirectory::map_page(vaddr as u32, frame, false, true);
-			ptr::write_bytes(vaddr as *mut u8, 0, FRAME_SIZE);
 		}
 	}
 
+	true
+}
+
+/// Maps a zeroed physical frame at `vaddr`
+///
+/// Returns false if there is no free frame for the page, or for the page table it needs. Nothing
+/// changes in that case.
+///
+/// # Safety
+///  - Paging must be turned on
+///  - `vaddr` must be page-aligned and not mapped
+unsafe fn map_new_page(vaddr: usize) -> bool {
+	let Some(frame) = kmalloc() else {
+		return false;
+	};
+
+	if !unsafe { PageDirectory::map_page(vaddr as u32, frame, false, true) } {
+		kfree(frame);
+		return false;
+	}
+
+	unsafe { ptr::write_bytes(vaddr as *mut u8, 0, FRAME_SIZE) };
 	true
 }
 
