@@ -164,6 +164,26 @@ impl LinkedListAllocator {
 		None
 	}
 
+	/// Returns true if `region` overlaps a free block
+	pub fn overlaps_free_block(&self, region: Range<usize>) -> bool {
+		let mut current = self.head;
+		while let Some(current_ptr) = current {
+			let node = unsafe { current_ptr.as_ref() };
+
+			// the list is sorted by address, so the next blocks start after the region too
+			if node.start_vaddr() >= region.end {
+				return false;
+			}
+			if node.end_vaddr() > region.start {
+				return true;
+			}
+
+			current = node.next;
+		}
+
+		false
+	}
+
 	/// Walks the free list and sums up its blocks
 	pub fn stats(&self) -> FreeListStats {
 		let mut stats = FreeListStats {

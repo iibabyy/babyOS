@@ -204,52 +204,88 @@ impl<M: PageMapper> KernelHeap<M> {
 	///
 	/// # Safety
 	///  - `ptr` must have been returned by [KernelHeap::vmalloc]
+	///  - if `ptr` was freed, its memory must not have been handed out again since
 	pub unsafe fn vsize(&self, ptr: NonNull<u8>) -> Option<usize> {
-		let header = self.vmalloc_header(ptr)?;
-		Some(unsafe { header.read() }.size)
+		let (_, size) = unsafe { self.live_vmalloc_header(ptr) }?;
+		Some(size)
 	}
 
 	/// Frees a vmalloc allocation (cf. [crate::allocator::vfree])
 	///
 	/// # Safety
 	///  - `ptr` must have been returned by [KernelHeap::vmalloc]
+	///  - if `ptr` was freed, its memory must not have been handed out again since
 	///  - nothing may use the allocation after this call
 	#[must_use]
 	pub unsafe fn vfree(&mut self, ptr: NonNull<u8>) -> bool {
-		let Some(header) = self.vmalloc_header(ptr) else {
+		let Some((header, size)) = (unsafe { self.live_vmalloc_header(ptr) }) else {
 			return false;
 		};
-		let Some(layout) = vmalloc_layout(unsafe { header.read() }.size) else {
+		let Some(layout) = vmalloc_layout(size) else {
 			return false;
 		};
 
 		unsafe {
-			// clear the magic value, so a second vfree() of `ptr` fails
-			(*header.as_ptr()).magic = 0;
+			// clear the magic value, so the header doesn't look live anymore once its memory is
+			// handed out again
+			(&raw mut (*header.as_ptr()).magic).write(0);
 			self.dealloc(header.cast(), layout);
 		}
 		true
 	}
 
-	/// Returns the header in front of `ptr` if it belongs to a live vmalloc allocation
+	/// Returns the header in front of `ptr`, and the size it holds, if `ptr` belongs to a live
+	/// vmalloc allocation
 	///
-	/// We check that the header lies in the mapped heap and holds [VMALLOC_MAGIC]. vfree clears
-	/// the magic value, so this catches a double free. The check can be fooled, because any heap
-	/// memory that holds the magic value passes it.
-	fn vmalloc_header(&self, ptr: NonNull<u8>) -> Option<NonNull<VmallocHeader>> {
-		let addr = ptr.as_ptr() as usize;
-		let header_addr = addr.checked_sub(size_of::<VmallocHeader>())?;
+	/// We check that:
+	///  - the header lies in the mapped heap, and is aligned
+	///  - the header is in no free block. Freeing a block may write a [ListNode] over the header,
+	///    so we check this before reading it.
+	///  - the header holds [VMALLOC_MAGIC]
+	///  - the size is not 0, and the whole block lies in the mapped heap, in no free block
+	///
+	/// This catches a double free, as long as the memory hasn't been handed out again. A pointer
+	/// that doesn't come from vmalloc can still fool it, if the heap memory in front of it looks
+	/// like a live header. So can a header that an out-of-bounds write changed, if its new size
+	/// only covers live allocations.
+	///
+	/// # Safety
+	///  - if `ptr` was returned by [KernelHeap::vmalloc] and freed, its memory must not have been
+	///    handed out again since
+	unsafe fn live_vmalloc_header(
+		&self,
+		ptr: NonNull<u8>,
+	) -> Option<(NonNull<VmallocHeader>, usize)> {
+		let header_end = ptr.as_ptr() as usize;
+		let header_addr = header_end.checked_sub(size_of::<VmallocHeader>())?;
 
 		if header_addr < self.start
-			|| addr >= self.mapped_end
+			|| header_end > self.mapped_end
 			|| !header_addr.is_multiple_of(align_of::<VmallocHeader>())
+			|| self.allocator.overlaps_free_block(header_addr..header_end)
 		{
 			return None;
 		}
 
 		let header = NonNull::new(header_addr as *mut VmallocHeader)?;
-		let magic = unsafe { header.read() }.magic;
-		(magic == VMALLOC_MAGIC).then_some(header)
+
+		// Safety: the header is in the mapped heap and in no free block, so vmalloc wrote it
+		let magic = unsafe { (&raw const (*header.as_ptr()).magic).read() };
+		if magic != VMALLOC_MAGIC {
+			return None;
+		}
+		let size = unsafe { (&raw const (*header.as_ptr()).size).read() };
+
+		let block = block_layout(vmalloc_layout(size)?)?;
+		let block_end = header_addr.checked_add(block.size())?;
+		if size == 0
+			|| block_end > self.mapped_end
+			|| self.allocator.overlaps_free_block(header_addr..block_end)
+		{
+			return None;
+		}
+
+		Some((header, size))
 	}
 }
 

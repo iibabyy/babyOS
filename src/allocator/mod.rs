@@ -106,21 +106,23 @@ pub fn vmalloc(size: usize) -> Option<NonNull<u8>> {
 
 /// Returns the size that was requested from [vmalloc] for `ptr`
 ///
-/// Returns None if `ptr` was already freed and its memory hasn't been reused since, because
-/// [vfree] clears the magic value of the header.
+/// Returns None if `ptr` was already freed and its memory hasn't been handed out again since.
 ///
 /// # Safety
 ///  - `ptr` must have been returned by [vmalloc]
+///  - if `ptr` was freed, its memory must not have been handed out again since
 pub unsafe fn vsize(ptr: NonNull<u8>) -> Option<usize> {
 	unsafe { VIRTUAL_ALLOCATOR.0.lock().vsize(ptr) }
 }
 
 /// Frees a [vmalloc] allocation
 ///
-/// Returns false if `ptr` was already freed and its memory hasn't been reused since.
+/// Returns false if `ptr` was already freed and its memory hasn't been handed out again since. It
+/// also returns false if the header in front of `ptr` holds a size that doesn't fit in the heap.
 ///
 /// # Safety
 ///  - `ptr` must have been returned by [vmalloc]
+///  - if `ptr` was freed, its memory must not have been handed out again since
 ///  - nothing may use the allocation after this call
 #[must_use]
 pub unsafe fn vfree(ptr: NonNull<u8>) -> bool {
