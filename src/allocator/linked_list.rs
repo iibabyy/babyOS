@@ -164,6 +164,53 @@ impl LinkedListAllocator {
 		None
 	}
 
+	/// Returns how many bytes the heap must grow by, at `heap_end`, so that an allocation of
+	/// `layout` fits
+	///
+	/// The free block that ends at `heap_end`, if there is one, merges with the new bytes, so we
+	/// only count what it lacks. The result is a multiple of `page_size`.
+	///
+	/// Returns None if the size overflows.
+	pub fn growth_needed(
+		&self,
+		heap_end: usize,
+		layout: Layout,
+		page_size: usize,
+	) -> Option<usize> {
+		let block = block_layout(layout)?;
+
+		// the allocation starts in the free block at the end of the heap, or at the end itself
+		let block_start = self
+			.last_block()
+			.filter(|node| node.end_vaddr() == heap_end)
+			.map_or(heap_end, ListNode::start_vaddr);
+		let start = allocation_start(block_start, block.align())?;
+		let end = start.checked_add(block.size())?;
+
+		let mut new_end = checked_align_up(end, page_size)?.max(heap_end);
+
+		// the bytes left after the allocation must be able to hold a ListNode (cf. ListNode::fit)
+		let suffix_size = new_end - end;
+		if suffix_size != 0 && suffix_size < size_of::<ListNode>() {
+			new_end = new_end.checked_add(page_size)?;
+		}
+
+		Some(new_end - heap_end)
+	}
+
+	/// Returns the free block with the highest address
+	fn last_block(&self) -> Option<&ListNode> {
+		let mut last = None;
+		let mut current = self.head;
+		while let Some(current_ptr) = current {
+			let node = unsafe { current_ptr.as_ref() };
+			last = Some(node);
+			current = node.next;
+		}
+
+		last
+	}
+
 	/// Returns true if `region` overlaps a free block
 	pub fn overlaps_free_block(&self, region: Range<usize>) -> bool {
 		let mut current = self.head;

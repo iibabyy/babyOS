@@ -8,7 +8,6 @@ use core::ptr::NonNull;
 
 use crate::allocator::linked_list::{
 	LinkedListAllocator,
-	ListNode,
 	block_layout,
 };
 use crate::paging::pmm::FRAME_SIZE;
@@ -143,11 +142,10 @@ impl<M: PageMapper> KernelHeap<M> {
 			return Some(ptr);
 		}
 
-		// No free block is large enough, so we grow the heap by enough bytes for the block, the
-		// padding needed to align it, and a ListNode for the free bytes left after it
-		let needed =
-			layout.size().saturating_add(layout.align()).saturating_add(size_of::<ListNode>());
-		if !self.grow_by(needed) {
+		// No free block is large enough, so we grow the heap. The free block at its end merges
+		// with the new pages, so we only map what that block lacks.
+		let growth = self.allocator.growth_needed(self.mapped_end, layout, FRAME_SIZE)?;
+		if !self.grow_by(growth) {
 			return None;
 		}
 
@@ -239,8 +237,9 @@ impl<M: PageMapper> KernelHeap<M> {
 	///
 	/// We check that:
 	///  - the header lies in the mapped heap, and is aligned
-	///  - the header is in no free block. Freeing a block may write a [ListNode] over the header,
-	///    so we check this before reading it.
+	///  - the header is in no free block. Freeing a block may write a
+	///    [ListNode](crate::allocator::linked_list::ListNode) over the header, so we check this
+	///    before reading it.
 	///  - the header holds [VMALLOC_MAGIC]
 	///  - the size is not 0, and the whole block lies in the mapped heap, in no free block
 	///

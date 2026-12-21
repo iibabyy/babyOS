@@ -51,11 +51,14 @@ pub fn test_virtual_allocator() {
 	}
 	assert_eq!(heap_stats().free_blocks, 1);
 
-	// 256 KiB is more than the 128 KiB mapped at boot, so the heap has to grow
-	let mapped_before = heap_stats().mapped_bytes;
+	// 256 KiB is more than the 128 KiB mapped at boot, so the heap has to grow. Everything is free,
+	// so it only grows by what the free block at its end lacks: 260 KiB in total, with the header
+	let before = heap_stats();
+	assert_eq!(before.mapped_bytes, 128 * 1024);
+	assert_eq!(before.free_bytes, before.mapped_bytes, "every allocation must be freed by now");
 	let big = vmalloc(256 * 1024).expect("vmalloc(256 KiB) failed");
 	assert_eq!(unsafe { vsize(big) }, Some(256 * 1024));
-	assert!(heap_stats().mapped_bytes > mapped_before);
+	assert_eq!(heap_stats().mapped_bytes, 260 * 1024);
 	assert!(unsafe { vfree(big) });
 	assert_eq!(heap_stats().free_blocks, 1);
 
