@@ -18,7 +18,10 @@ use crate::allocator::heap::{
 	PageMapper,
 };
 use crate::allocator::virtual_break::VirtualBreak;
-use crate::paging::page_directory::PageDirectory;
+use crate::paging::page_directory::{
+	PAGE_TABLES_ADDRESS,
+	PageDirectory,
+};
 use crate::paging::pmm::{
 	FRAME_SIZE,
 	kfree,
@@ -60,6 +63,7 @@ const MAX_VBRK_SIZE: usize = 128 * 1024 * 1024;
 const _: () = assert!(HEAP_START_ADDRESS.is_multiple_of(FRAME_SIZE));
 const _: () = assert!(HEAP_START_ADDRESS + MAX_HEAP_SIZE <= VBRK_START_ADDRESS);
 const _: () = assert!(VBRK_START_ADDRESS.is_multiple_of(FRAME_SIZE));
+const _: () = assert!(VBRK_START_ADDRESS + MAX_VBRK_SIZE <= PAGE_TABLES_ADDRESS);
 
 static VIRTUAL_BREAK: IrqMutex<VirtualBreak<KernelPages>> = IrqMutex::new(
 	// Safety: the vbrk region overlaps nothing else (cf. the asserts above)
