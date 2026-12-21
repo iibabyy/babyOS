@@ -111,8 +111,8 @@ impl ListNode {
 
 		let split_node_size = alloc_start - self.start_vaddr();
 
-		if split_node_size < size_of::<ListNode>() {
-			// TODO: return the whole block
+		// the remaining bytes must be able to hold a ListNode, unless there are none (perfect fit)
+		if split_node_size != 0 && split_node_size < size_of::<ListNode>() {
 			return None;
 		}
 
