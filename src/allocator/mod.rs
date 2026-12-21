@@ -13,7 +13,7 @@ use core::ptr::{
 use crate::allocator::linked_list::{
 	LinkedListAllocator,
 	ListNode,
-	aligned_block_size,
+	block_layout,
 };
 use crate::paging::page_directory::PageDirectory;
 use crate::paging::pmm::{
@@ -141,7 +141,7 @@ unsafe impl GlobalAlloc for LockedHeap {
 		let mut heap = self.0.lock();
 
 		if let Some(ptr) = heap.allocator.take_free_region(layout) {
-			return ptr;
+			return ptr.as_ptr();
 		}
 
 		// No free block is large enough, so we grow the heap by enough bytes for the block, the
@@ -149,19 +149,22 @@ unsafe impl GlobalAlloc for LockedHeap {
 		let needed =
 			layout.size().saturating_add(layout.align()).saturating_add(size_of::<ListNode>());
 		if heap.grow_by(needed) {
-			return heap.allocator.take_free_region(layout).unwrap_or_default();
+			return heap
+				.allocator
+				.take_free_region(layout)
+				.map_or(ptr::null_mut(), NonNull::as_ptr);
 		}
 
 		ptr::null_mut()
 	}
 
 	unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-		let Some((size, _)) = aligned_block_size(layout) else {
+		let Some(block) = block_layout(layout) else {
 			return;
 		};
 
 		let mut heap = self.0.lock();
-		heap.allocator.add_free_region(ptr as usize, size);
+		heap.allocator.add_free_region(ptr as usize, block.size());
 	}
 }
 

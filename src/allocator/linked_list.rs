@@ -13,10 +13,11 @@
 //!
 //! Every block, allocated or free, is at least `size_of::<ListNode>()` bytes and its size is a
 //! multiple of `align_of::<ListNode>()`, so any block can hold a [ListNode] once it is freed (cf.
-//! [aligned_block_size]).
+//! [block_layout]).
 
 use core::alloc::Layout;
 use core::ops::Range;
+use core::ptr::NonNull;
 
 /// Free list usage, as returned by [LinkedListAllocator::stats]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +34,7 @@ pub struct FreeListStats {
 
 /// Allocator that keeps the free blocks of the heap in a linked list sorted by address
 pub struct LinkedListAllocator {
-	head: Option<*mut ListNode>,
+	head: Option<NonNull<ListNode>>,
 }
 
 unsafe impl Send for LinkedListAllocator {}
@@ -60,19 +61,19 @@ impl LinkedListAllocator {
 		let end_vaddr = vaddr + size;
 
 		// find the free blocks right before and right after the region
-		let mut prev: Option<*mut ListNode> = None;
+		let mut prev: Option<NonNull<ListNode>> = None;
 		let mut next = self.head;
 		while let Some(next_ptr) = next {
-			if next_ptr as usize >= vaddr {
+			if next_ptr.as_ptr() as usize >= vaddr {
 				break;
 			}
 			prev = Some(next_ptr);
-			next = unsafe { (*next_ptr).next };
+			next = unsafe { next_ptr.as_ref() }.next;
 		}
 
 		assert!(
-			prev.is_none_or(|prev_ptr| unsafe { (*prev_ptr).end_vaddr() } <= vaddr)
-				&& next.is_none_or(|next_ptr| end_vaddr <= next_ptr as usize),
+			prev.is_none_or(|prev_ptr| unsafe { prev_ptr.as_ref() }.end_vaddr() <= vaddr)
+				&& next.is_none_or(|next_ptr| end_vaddr <= next_ptr.as_ptr() as usize),
 			"freed region {vaddr:#x}..{end_vaddr:#x} overlaps a free block, probably a double free"
 		);
 
@@ -83,16 +84,16 @@ impl LinkedListAllocator {
 
 		// merge the next block into the region if it starts where the region ends
 		if let Some(next_ptr) = next
-			&& next_ptr as usize == end_vaddr
+			&& next_ptr.as_ptr() as usize == end_vaddr
 		{
-			let next_node = unsafe { *next_ptr };
+			let next_node = unsafe { next_ptr.read() };
 			node.size += next_node.size;
 			node.next = next_node.next;
 		}
 
 		// merge the region into the previous block if that block ends where the region starts
-		if let Some(prev_ptr) = prev {
-			let prev_node = unsafe { &mut *prev_ptr };
+		if let Some(mut prev_ptr) = prev {
+			let prev_node = unsafe { prev_ptr.as_mut() };
 			if prev_node.end_vaddr() == vaddr {
 				prev_node.size += node.size;
 				prev_node.next = node.next;
@@ -111,16 +112,16 @@ impl LinkedListAllocator {
 	///
 	/// We use the first block that fits (cf. [ListNode::fit]). The bytes left before and after the
 	/// allocation stay in the list as smaller free blocks.
-	pub fn take_free_region(&mut self, layout: Layout) -> Option<*mut u8> {
-		let (size, align) = aligned_block_size(layout)?;
+	pub fn take_free_region(&mut self, layout: Layout) -> Option<NonNull<u8>> {
+		let block = block_layout(layout)?;
 
-		let mut prev: Option<*mut ListNode> = None;
+		let mut prev: Option<NonNull<ListNode>> = None;
 		let mut current = self.head;
 
-		while let Some(current_ptr) = current {
-			let node = unsafe { &mut *current_ptr };
+		while let Some(mut current_ptr) = current {
+			let node = unsafe { current_ptr.as_mut() };
 
-			if let Some(allocation) = node.fit(size, align) {
+			if let Some(allocation) = node.fit(block) {
 				let prefix_size = allocation.start - node.start_vaddr();
 				let suffix_size = node.end_vaddr() - allocation.end;
 
@@ -145,7 +146,7 @@ impl LinkedListAllocator {
 					self.replace_link(prev, after);
 				}
 
-				return Some(allocation.start as *mut u8);
+				return NonNull::new(allocation.start as *mut u8);
 			}
 
 			prev = Some(current_ptr);
@@ -166,7 +167,7 @@ impl LinkedListAllocator {
 
 		let mut current = self.head;
 		while let Some(current_ptr) = current {
-			let node = unsafe { &*current_ptr };
+			let node = unsafe { current_ptr.as_ref() };
 			stats.free_bytes += node.size;
 			stats.free_blocks += 1;
 			stats.largest_free_block = stats.largest_free_block.max(node.size);
@@ -177,16 +178,20 @@ impl LinkedListAllocator {
 	}
 
 	/// Points `prev.next` to `replacement`, or the head of the list if `prev` is None
-	fn replace_link(&mut self, prev: Option<*mut ListNode>, replacement: Option<*mut ListNode>) {
-		if let Some(prev_ptr) = prev {
-			unsafe { (*prev_ptr).next = replacement };
+	fn replace_link(
+		&mut self,
+		prev: Option<NonNull<ListNode>>,
+		replacement: Option<NonNull<ListNode>>,
+	) {
+		if let Some(mut prev_ptr) = prev {
+			unsafe { prev_ptr.as_mut() }.next = replacement;
 		} else {
 			self.head = replacement;
 		}
 	}
 }
 
-/// Returns the `(size, align)` of the block we use for `layout`
+/// Returns the layout of the block we use for `layout`
 ///
 /// The block is at least `size_of::<ListNode>()` bytes, and its size and alignment are multiples
 /// of `align_of::<ListNode>()`, so it can hold a [ListNode] once freed.
@@ -195,11 +200,11 @@ impl LinkedListAllocator {
 /// was allocated with.
 ///
 /// Returns None if the size overflows.
-pub fn aligned_block_size(layout: Layout) -> Option<(usize, usize)> {
+pub fn block_layout(layout: Layout) -> Option<Layout> {
 	let align = layout.align().max(align_of::<ListNode>());
 	let min_size = layout.size().max(size_of::<ListNode>());
 	let size = checked_align_up(min_size, align_of::<ListNode>())?;
-	Some((size, align))
+	Layout::from_size_align(size, align).ok()
 }
 
 /// Header of a free block, stored in the first bytes of the block itself
@@ -209,8 +214,11 @@ pub struct ListNode {
 	pub size: usize,
 
 	/// Next free block, at a higher address
-	pub next: Option<*mut ListNode>,
+	pub next: Option<NonNull<ListNode>>,
 }
+
+// None is the null pointer, so a ListNode is two words and all of its bytes are initialized
+const _: () = assert!(size_of::<ListNode>() == 2 * size_of::<usize>());
 
 impl ListNode {
 	pub fn start_vaddr(&self) -> usize {
@@ -221,20 +229,20 @@ impl ListNode {
 		self.start_vaddr() + self.size
 	}
 
-	/// Returns where an allocation of `size` bytes aligned to `align` fits in this block
+	/// Returns where an allocation of `layout` fits in this block
 	///
 	/// Returns None if the allocation doesn't fit, or if it would leave fewer than
 	/// `size_of::<ListNode>()` bytes before or after it. Those bytes could not hold a [ListNode],
 	/// so they would be lost.
-	fn fit(&self, size: usize, align: usize) -> Option<Range<usize>> {
+	fn fit(&self, layout: Layout) -> Option<Range<usize>> {
 		let block = self.start_vaddr()..self.end_vaddr();
 
-		let mut start = checked_align_up(block.start, align)?;
+		let mut start = checked_align_up(block.start, layout.align())?;
 		if start != block.start && start - block.start < size_of::<ListNode>() {
-			start = checked_align_up(block.start + size_of::<ListNode>(), align)?;
+			start = checked_align_up(block.start + size_of::<ListNode>(), layout.align())?;
 		}
 
-		let end = start.checked_add(size)?;
+		let end = start.checked_add(layout.size())?;
 		if end > block.end {
 			return None;
 		}
@@ -253,10 +261,12 @@ impl ListNode {
 /// # Safety
 ///  - `vaddr` must be aligned for a [ListNode] and point to at least `size_of::<ListNode>()` bytes
 ///    of free heap memory
-unsafe fn write_node(vaddr: usize, node: ListNode) -> *mut ListNode {
+unsafe fn write_node(vaddr: usize, node: ListNode) -> NonNull<ListNode> {
 	let node_ptr = vaddr as *mut ListNode;
-	unsafe { core::ptr::write(node_ptr, node) };
-	node_ptr
+	unsafe {
+		node_ptr.write(node);
+		NonNull::new_unchecked(node_ptr)
+	}
 }
 
 /// Align `addr` downwards to `align`
