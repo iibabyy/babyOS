@@ -2,7 +2,10 @@
 //!
 //! [vbrk]: crate::allocator::vbrk
 
-use core::ptr::NonNull;
+use core::ptr::{
+	self,
+	NonNull,
+};
 
 use crate::allocator::heap::PageMapper;
 use crate::paging::pmm::FRAME_SIZE;
@@ -45,7 +48,11 @@ impl<M: PageMapper> VirtualBreak<M> {
 
 	/// Moves the break by `increment` bytes and returns its previous value
 	/// (cf. [crate::allocator::vbrk])
-	pub fn adjust(&mut self, increment: isize) -> Option<NonNull<u8>> {
+	///
+	/// # Safety
+	///  - if `increment` is negative, nothing may use the memory between the new break and the old
+	///    one anymore
+	pub unsafe fn adjust(&mut self, increment: isize) -> Option<NonNull<u8>> {
 		let old_brk = self.current;
 		let new_brk = old_brk.checked_add_signed(increment)?;
 		if !(self.start..=self.start + self.max_size).contains(&new_brk) {
@@ -63,6 +70,14 @@ impl<M: PageMapper> VirtualBreak<M> {
 		} else {
 			// Safety: the caller gives back the memory after the new break
 			unsafe { self.mapper.unmap_pages(new_end..old_end) };
+		}
+
+		// A shrink keeps the page of the new break mapped, with the old bytes after the break. We
+		// zero them when we hand them out again; the new pages are already zeroed.
+		if new_brk > old_brk {
+			let reused_end = new_brk.min(old_end);
+			// Safety: these bytes are in a mapped page, after the old break, so nothing uses them
+			unsafe { ptr::write_bytes(old_brk as *mut u8, 0, reused_end - old_brk) };
 		}
 
 		self.current = new_brk;

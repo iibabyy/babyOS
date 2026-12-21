@@ -132,13 +132,18 @@ pub unsafe fn vfree(ptr: NonNull<u8>) -> bool {
 /// Moves the virtual break by `increment` bytes and returns its previous value
 ///
 /// Like `sbrk`, it hands out one contiguous region of virtual memory, which goes from
-/// [VBRK_START_ADDRESS] to the break. Growing the region maps zeroed frames, and shrinking it
-/// unmaps them. `vbrk(0)` returns the current break without changing anything.
+/// [VBRK_START_ADDRESS] to the break. Growing the region hands out zeroed bytes, and shrinking it
+/// unmaps the pages it doesn't cover anymore. `vbrk(0)` returns the current break without changing
+/// anything.
 ///
 /// Returns None if the break would leave the region, which holds at most [MAX_VBRK_SIZE] bytes, or
 /// if physical memory runs out.
-pub fn vbrk(increment: isize) -> Option<NonNull<u8>> {
-	VIRTUAL_BREAK.lock().adjust(increment)
+///
+/// # Safety
+///  - if `increment` is negative, nothing may use the memory between the new break and the old one
+///    anymore
+pub unsafe fn vbrk(increment: isize) -> Option<NonNull<u8>> {
+	unsafe { VIRTUAL_BREAK.lock().adjust(increment) }
 }
 
 /// Maps the pages of the heap and of the [vbrk] region in the [PageDirectory], with frames from
