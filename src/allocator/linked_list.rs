@@ -51,14 +51,21 @@ impl LinkedListAllocator {
 	/// The region is inserted at its place in the address order, then merged with the previous
 	/// and next free blocks if they are adjacent.
 	///
-	/// Panics if the region overlaps a block that is already free, which happens on a double free.
-	pub fn add_free_region(&mut self, vaddr: usize, size: usize) {
+	/// Panics if the region wraps around the address space, or if it overlaps a block that is
+	/// already free, which happens on a double free.
+	///
+	/// # Safety
+	///  - `vaddr..vaddr + size` must be mapped, writable memory that nothing else uses
+	///  - it must stay mapped while it is in the list
+	pub unsafe fn add_free_region(&mut self, vaddr: usize, size: usize) {
 		// make sure the region can hold a ListNode
 		assert!(vaddr.is_multiple_of(align_of::<ListNode>()));
 		assert!(size >= size_of::<ListNode>());
 		assert!(size.is_multiple_of(align_of::<ListNode>()));
 
-		let end_vaddr = vaddr + size;
+		let Some(end_vaddr) = vaddr.checked_add(size) else {
+			panic!("freed region at {vaddr:#x} of {size:#x} bytes wraps around the address space");
+		};
 
 		// find the free blocks right before and right after the region
 		let mut prev: Option<NonNull<ListNode>> = None;
@@ -225,6 +232,10 @@ impl ListNode {
 		self as *const Self as usize
 	}
 
+	/// Returns the address right after the block
+	///
+	/// [LinkedListAllocator::add_free_region] rejects a region that wraps around the address
+	/// space, so this doesn't overflow.
 	pub fn end_vaddr(&self) -> usize {
 		self.start_vaddr() + self.size
 	}
@@ -237,11 +248,7 @@ impl ListNode {
 	fn fit(&self, layout: Layout) -> Option<Range<usize>> {
 		let block = self.start_vaddr()..self.end_vaddr();
 
-		let mut start = checked_align_up(block.start, layout.align())?;
-		if start != block.start && start - block.start < size_of::<ListNode>() {
-			start = checked_align_up(block.start + size_of::<ListNode>(), layout.align())?;
-		}
-
+		let start = allocation_start(block.start, layout.align())?;
 		let end = start.checked_add(layout.size())?;
 		if end > block.end {
 			return None;
@@ -254,6 +261,22 @@ impl ListNode {
 
 		Some(start..end)
 	}
+}
+
+/// Returns where an allocation aligned to `align` starts in a free block that starts at
+/// `block_start`
+///
+/// The allocation starts at the block itself if it is aligned. Otherwise, it leaves at least
+/// `size_of::<ListNode>()` bytes before it, so those bytes can stay in the list as a free block.
+///
+/// Returns None if the address overflows.
+fn allocation_start(block_start: usize, align: usize) -> Option<usize> {
+	let start = checked_align_up(block_start, align)?;
+	if start == block_start || start - block_start >= size_of::<ListNode>() {
+		return Some(start);
+	}
+
+	checked_align_up(block_start.checked_add(size_of::<ListNode>())?, align)
 }
 
 /// Writes `node` at `vaddr` and returns a pointer to it

@@ -119,7 +119,8 @@ impl KernelHeap {
 			return false;
 		}
 
-		self.allocator.add_free_region(self.mapped_end, added_bytes);
+		// Safety: the pages were just mapped, and nothing uses them
+		unsafe { self.allocator.add_free_region(self.mapped_end, added_bytes) };
 		self.mapped_end = new_end;
 		true
 	}
@@ -164,7 +165,8 @@ unsafe impl GlobalAlloc for LockedHeap {
 		};
 
 		let mut heap = self.0.lock();
-		heap.allocator.add_free_region(ptr as usize, block.size());
+		// Safety: the caller gives back a block that alloc() took out of the heap
+		unsafe { heap.allocator.add_free_region(ptr as usize, block.size()) };
 	}
 }
 

@@ -57,6 +57,14 @@ pub fn test_virtual_allocator() {
 	assert!(unsafe { vfree(big) });
 	assert_eq!(heap_stats().free_blocks, 1);
 
+	// the heap starts at 0xd0000000, so these sizes would end past 4 GiB. They must fail without
+	// wrapping around to a low address
+	let before = heap_stats();
+	assert!(vmalloc(0x7000_0000).is_none());
+	let mut vec: Vec<u8> = Vec::new();
+	assert!(vec.try_reserve_exact(1 << 30).is_err());
+	assert_eq!(heap_stats(), before);
+
 	let brk0 = vbrk(0).expect("vbrk(0) failed");
 	assert!(vbrk(-1).is_none(), "the break can't go below its start");
 	assert_eq!(vbrk(8192), Some(brk0));
