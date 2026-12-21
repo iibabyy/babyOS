@@ -47,6 +47,11 @@ $(ISO): $(KERNEL) $(GRUBCFG)
 	grub-file --is-x86-multiboot $(ISO_DIR)/boot/babyOS
 	grub-mkrescue -o $(ISO) $(ISO_DIR)
 
+# Runs the unit tests of the kernel code that doesn't touch the hardware, natively and under Miri
+.PHONY: host-test
+host-test:
+	tools/host-tests/run.sh
+
 # Stop and remove the dev container (volumes are preserved)
 .PHONY: down
 down:
