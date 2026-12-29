@@ -12,24 +12,6 @@ RUN apk update && apk add --no-cache \
     grub-bios \
     mtools \
     xorriso \
-    libisoburn \
-    jq
-
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-
-COPY tools/ ./tools/
-COPY .cargo/ ./.cargo/
-
-ENV BUILD_DIR="build"
-RUN mkdir -p $BUILD_DIR
-
-RUN mkdir src
-COPY tools/build/dummy/*.rs src/
-RUN cargo build -Zjson-target-spec
-
-COPY src/ ./src/
-RUN cargo build -Zjson-target-spec
-
-COPY Makefile ./
+    libisoburn
 
 CMD ["make", "build-iso"]

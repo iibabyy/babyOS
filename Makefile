@@ -9,8 +9,6 @@ ISO              ?= $(BUILD_DIR)/$(BINARY_NAME).iso
 GRUBCFG          ?= tools/build/grub.cfg
 QEMU             ?= qemu-system-i386
 QEMU_FLAGS		 := -cdrom $(ISO) -m 512M
-BUILD_TOOLS      ?= $(addprefix tools/build/, boot.s build.rs $(TARGET_NAME).json link.ld)
-KERNEL_DEPS      := $(BUILD_TOOLS) $(shell find src -name '*.rs')
 BUILD_FLAGS      := -Zjson-target-spec
 
 .PHONY: all
@@ -24,17 +22,27 @@ run: iso
 debug: iso
 	$(QEMU) $(QEMU_FLAGS) -s -S -d int
 
+# Rebuild the shared toolchain image only when missing or its inputs change.
+IMAGE_STAMP := $(BUILD_DIR)/.dev-image
+$(IMAGE_STAMP): Dockerfile docker-compose.yml rust-toolchain.toml
+	mkdir -p $(BUILD_DIR)
+	docker compose build dev
+	touch $@
+
 # Build the ISO using a one-shot Docker container
 .PHONY: iso
-iso:
-	docker compose run --build --rm dev
+iso: $(IMAGE_STAMP)
+	docker compose run --rm dev
 
 # Internal native ISO build target (used inside the container)
 .PHONY: build-iso
 build-iso: $(ISO)
 
-# Compiles the kernel binary using Cargo
-$(KERNEL): $(KERNEL_DEPS)
+# Let Cargo check for changes, including manifest and toolchain updates.
+.PHONY: FORCE
+FORCE:
+
+$(KERNEL): FORCE
 	mkdir -p $(BUILD_DIR)
 	cargo build $(BUILD_FLAGS)
 
@@ -55,6 +63,7 @@ down:
 # Wipe persistent caches (toolchain + cargo target) and docker compose cache. Forces a cold rebuild.
 .PHONY: docker-clean
 docker-clean:
+	rm -f $(IMAGE_STAMP)
 	docker compose down -v --remove-orphans --rmi local
 	podman image prune --build-cache -f
 	docker builder prune -f
@@ -63,9 +72,8 @@ docker-clean:
 
 # Build the test kernel in Docker and boot it with the host's QEMU.
 .PHONY: test
-test:
-	mkdir -p $(BUILD_DIR)
-	docker compose run --build --rm -T -e TEST_KERNEL_OUT=$(BUILD_DIR)/test-kernel dev cargo test --lib
+test: $(IMAGE_STAMP)
+	docker compose run --rm -T -e TEST_KERNEL_OUT=$(BUILD_DIR)/test-kernel dev cargo test --lib
 	QEMU="$(QEMU)" sh tools/run-tests.sh $(BUILD_DIR)/test-kernel
 
 # Cleans up the project: wipes Docker caches/volumes, the build directory, and cargo artifacts

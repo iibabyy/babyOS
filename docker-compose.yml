@@ -6,6 +6,7 @@ services:
     working_dir: /workspace
     volumes:
       - .:/workspace
+      - cargo-target:/workspace/target
       - usr-local:/usr/local/
 
 volumes:
