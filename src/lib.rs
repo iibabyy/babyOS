@@ -35,7 +35,10 @@ use crate::paging::{
 	init_virtual_memory,
 };
 pub use crate::shell::shell_loop;
-pub use crate::vga::_print;
+#[cfg(test)]
+use crate::testing::_serial_print as _print;
+#[cfg(not(test))]
+use crate::vga::_print;
 
 pub extern crate alloc;
 
