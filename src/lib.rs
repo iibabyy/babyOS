@@ -2,6 +2,9 @@
 
 #![no_std]
 #![no_main]
+#![cfg_attr(test, feature(custom_test_frameworks))]
+#![cfg_attr(test, test_runner(crate::testing::run))]
+#![cfg_attr(test, reexport_test_harness_main = "test_main")]
 #![feature(abi_x86_interrupt)]
 #![warn(missing_docs)]
 #![allow(clippy::tabs_in_doc_comments)]
@@ -16,17 +19,13 @@ mod paging;
 mod pic;
 mod shared;
 mod shell;
+#[cfg(test)]
+mod testing;
 mod vga;
-
-use core::arch::asm;
-use core::panic::PanicInfo;
 
 use crate::allocator::init_virtual_allocator;
 pub use crate::gdt::dump::dump_kernel_stack;
-use crate::idt::interrupts::{
-	disable_hardware_interrupts,
-	enable_hardware_interrupts,
-};
+use crate::idt::interrupts::enable_hardware_interrupts;
 pub use crate::idt::interrupts::without_interrupts;
 use crate::paging::page_directory::enable_paging;
 use crate::paging::{
@@ -69,15 +68,15 @@ pub fn init(magic_number: u32, multiboot_info_ptr: u32) {
 	enable_hardware_interrupts();
 }
 
-/// Prints the panic info and enters an infinite loop
+#[cfg(not(test))]
 #[panic_handler]
-pub fn panic(info: &PanicInfo) -> ! {
+pub fn panic(info: &core::panic::PanicInfo) -> ! {
 	println!("{info}");
 
 	loop {
-		disable_hardware_interrupts();
+		crate::idt::interrupts::disable_hardware_interrupts();
 		unsafe {
-			asm!("hlt");
+			core::arch::asm!("hlt");
 		}
 	}
 }

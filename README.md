@@ -16,9 +16,10 @@ make # Builds the iso, then runs Qemu
 
 ## Layout
 
-- `src/kernel.rs` — kernel entry point (`_entrypoint`) and test runner
-- `src/lib.rs` — `baby_lib`: panic handler and module wiring
-- `src/memory/` — physical/virtual memory initialization and management
-- `src/io/` — VGA text buffer and serial driver
-- `src/interrupts/` — IDT and exception handlers
+- `src/kernel.rs` — normal kernel entry point
+- `src/lib.rs` — kernel initialization and panic handler
+- `src/testing.rs` — test entry point, runner and panic handler
+- `src/allocator/` and `src/paging/` — heap and memory management
+- `src/vga/` — VGA text output
+- `src/idt/` — IDT and exception handlers
 - `tools/build/` — boot stubs, linker script, target spec, GRUB config

@@ -61,19 +61,12 @@ docker-clean:
 	podman image prune -f
 	docker image prune -f
 
-# Tests (disabled for now)
-# # Boots the test kernel ISO headlessly, streaming COM1 to host stdio.
-# # Invoked by `test` via a KERNEL= override so the ISO is built from the
-# # cargo-test binary instead of the regular kernel.
-# .PHONY: run-test
-# run-test: $(ISO)
-# 	$(QEMU) $(QEMU_TEST_FLAGS)
-
-# # Runs the test suite using Cargo
-# .PHONY: test
-# test:
-# 	mkdir -p $(BUILD_DIR)
-# 	$(MAKE) KERNEL=$(shell cargo test --no-run --message-format json | jq -r 'select(.profile.test == true and .target.kind[] == "bin") | .executable') run-test
+# Build the test kernel in Docker and boot it with the host's QEMU.
+.PHONY: test
+test:
+	mkdir -p $(BUILD_DIR)
+	docker compose run --build --rm -T -e TEST_KERNEL_OUT=$(BUILD_DIR)/test-kernel dev cargo test --lib
+	QEMU="$(QEMU)" sh tools/run-tests.sh $(BUILD_DIR)/test-kernel
 
 # Cleans up the project: wipes Docker caches/volumes, the build directory, and cargo artifacts
 .PHONY: clean

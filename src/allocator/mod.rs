@@ -71,3 +71,6 @@ pub fn init_virtual_allocator() {
 		VIRTUAL_ALLOCATOR.0.lock().init(HEAP_START_ADDRESS, num_frames * FRAME_SIZE);
 	}
 }
+
+#[cfg(test)]
+mod tests;

@@ -19,7 +19,7 @@ bench = false
 [lib]
 path = "src/lib.rs"
 name = "kernel"
-test = false
+doctest = false
 bench = false
 
 [dependencies]

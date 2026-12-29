@@ -7,3 +7,6 @@ build-std-features = ["compiler-builtins-mem"]
 build-std = ["core", "compiler_builtins", "alloc"]
 panic-abort-tests = true
 json-target-spec = true
+
+[target.x86-target]
+runner = ["sh", "tools/run-tests.sh"]
