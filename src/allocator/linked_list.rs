@@ -44,7 +44,7 @@ impl LinkedListAllocator {
 		// ensure the size is at least `size_of::<ListNode>()`
 		let adjusted_size = layout.size().max(size_of::<ListNode>());
 		let adjusted_align = layout.align().max(align_of::<ListNode>());
-		let adjusted_layout = Layout::from_size_align(adjusted_size, adjusted_align).unwrap();
+		let adjusted_layout = Layout::from_size_align(adjusted_size, adjusted_align).ok()?;
 
 		let mut current_option = self.head;
 		let mut prev_option: Option<*mut ListNode> = None;
