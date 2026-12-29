@@ -18,26 +18,31 @@ impl LinkedListAllocator {
 	/// # Safety
 	///  - `heap_start` and `heap_address` must design a valid and unused memory region
 	pub unsafe fn init(&mut self, heap_start_vaddr: usize, heap_size: usize) {
-		self.add_free_region(heap_start_vaddr, heap_size);
+		assert!(self.head.is_none());
+		assert!(heap_start_vaddr.is_multiple_of(align_of::<ListNode>()));
+		assert!(heap_size >= size_of::<ListNode>());
+
+		let node = ListNode::new(heap_size);
+		unsafe { core::ptr::write(heap_start_vaddr as *mut ListNode, node) };
+		self.head = Some(heap_start_vaddr as *mut ListNode);
 	}
 
 	/// Add a memory region to the list
-	pub fn add_free_region(&mut self, vaddr: usize, size: usize) {
+	pub fn add_free_region(&mut self, vaddr: usize, layout: core::alloc::Layout) {
 		// make sure the region can hold a ListNode
-		assert!(size >= align_of::<ListNode>());
-		assert!(size >= size_of::<ListNode>());
+		assert!(vaddr.is_multiple_of(align_of::<ListNode>()));
 
-		let mut node = ListNode::new(size);
+		let adjusted_align = layout.align().max(align_of::<ListNode>());
+		// take the space up to the next aligned address, as the next node cannot start before it
+		let adjusted_size = align_up(layout.size().max(size_of::<ListNode>()), adjusted_align);
+		let mut node = ListNode::new(adjusted_size);
 
 		// put `self.head` into `node.next`
 		node.next = self.head;
 
-		// store `node` at address `addr`
-		let node_addr = vaddr as *mut ListNode;
-		let adjusted_addr = align_up(node_addr as usize, align_of::<ListNode>()) as *mut ListNode;
-		unsafe { core::ptr::write(adjusted_addr, node) };
+		unsafe { core::ptr::write(vaddr as *mut ListNode, node) };
 
-		self.head = Some(adjusted_addr)
+		self.head = Some(vaddr as *mut ListNode)
 	}
 
 	pub fn take_free_region(&mut self, layout: core::alloc::Layout) -> Option<*mut u8> {
@@ -101,10 +106,10 @@ impl ListNode {
 	}
 
 	fn split(&mut self, layout: Layout) -> Option<*mut u8> {
-		let size = layout.size().max(size_of::<ListNode>());
+		assert!(layout.size() >= size_of::<ListNode>());
 
 		let alloc_end = self.end_vaddr();
-		let alloc_start = align_down(alloc_end - size, layout.align());
+		let alloc_start = align_down(alloc_end - layout.size(), layout.align());
 
 		if alloc_start < self.start_vaddr() {
 			return None;
@@ -119,7 +124,7 @@ impl ListNode {
 
 		self.size = split_node_size;
 
-		return Some(alloc_start as *mut u8);
+		Some(alloc_start as *mut u8)
 	}
 }
 

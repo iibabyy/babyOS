@@ -38,15 +38,12 @@ impl LockedHeap {
 unsafe impl GlobalAlloc for LockedHeap {
 	unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
 		let mut allocator = self.0.lock();
-
 		allocator.take_free_region(layout).unwrap_or_default()
 	}
 
 	unsafe fn dealloc(&self, ptr: *mut u8, layout: core::alloc::Layout) {
-		let size = layout.size().max(size_of::<ListNode>());
-
 		let mut allocator = self.0.lock();
-		allocator.add_free_region(ptr as usize, size);
+		allocator.add_free_region(ptr as usize, layout);
 	}
 }
 
