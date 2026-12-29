@@ -4,6 +4,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[test_case]
+fn heap_isolation() {
+	let live = Box::new([0xaau8; 16]);
+	let temporary = Box::new([0u8; 13]);
+	drop(temporary);
+
+	let replacement = Box::new([0xbbu8; 13]);
+	for (index, &byte) in live.iter().enumerate() {
+		assert_eq!(byte, 0xaa, "Live allocation corrupted at byte {index}");
+	}
+	drop(replacement);
+}
+
+#[test_case]
 fn heap_allocation() {
 	let heap_value = Box::new(42);
 	assert_eq!(*heap_value, 42);

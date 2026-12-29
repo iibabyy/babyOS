@@ -43,7 +43,8 @@ impl LinkedListAllocator {
 	pub fn take_free_region(&mut self, layout: core::alloc::Layout) -> Option<*mut u8> {
 		// ensure the size is at least `size_of::<ListNode>()`
 		let adjusted_size = layout.size().max(size_of::<ListNode>());
-		let adjusted_layout = Layout::from_size_align(adjusted_size, layout.align()).unwrap();
+		let adjusted_align = layout.align().max(align_of::<ListNode>());
+		let adjusted_layout = Layout::from_size_align(adjusted_size, adjusted_align).unwrap();
 
 		let mut current_option = self.head;
 		let mut prev_option: Option<*mut ListNode> = None;
