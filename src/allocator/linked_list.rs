@@ -1,4 +1,7 @@
 use core::alloc::Layout;
+use core::cmp::max;
+
+use crate::shared::align_down;
 
 pub struct LinkedListAllocator {
 	head: Option<*mut ListNode>,
@@ -34,7 +37,8 @@ impl LinkedListAllocator {
 
 		let adjusted_align = layout.align().max(align_of::<ListNode>());
 		// take the space up to the next aligned address, as the next node cannot start before it
-		let adjusted_size = align_up(layout.size().max(size_of::<ListNode>()), adjusted_align);
+		let adjusted_size =
+			max(layout.size(), size_of::<ListNode>()).next_multiple_of(adjusted_align);
 		let mut node = ListNode::new(adjusted_size);
 
 		// put `self.head` into `node.next`
@@ -109,7 +113,8 @@ impl ListNode {
 		assert!(layout.size() >= size_of::<ListNode>());
 
 		let alloc_end = self.end_vaddr();
-		let alloc_start = align_down(alloc_end - layout.size(), layout.align());
+		let alloc_start =
+			align_down((alloc_end - layout.size()) as *mut u8, layout.align()) as usize;
 
 		if alloc_start < self.start_vaddr() {
 			return None;
@@ -126,18 +131,4 @@ impl ListNode {
 
 		Some(alloc_start as *mut u8)
 	}
-}
-
-/// Align `addr` downwards to `align`
-///
-/// `align` must be a power of 2
-pub const fn align_down(addr: usize, align: usize) -> usize {
-	addr & !(align - 1)
-}
-
-/// Align `addr` upwards to `align`
-///
-/// `align` must be a power of 2
-pub const fn align_up(addr: usize, align: usize) -> usize {
-	align_down(addr + align - 1, align)
 }

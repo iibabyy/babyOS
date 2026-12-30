@@ -1,3 +1,4 @@
+mod chunk;
 mod linked_list;
 
 use core::alloc::GlobalAlloc;

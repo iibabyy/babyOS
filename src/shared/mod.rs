@@ -41,3 +41,23 @@ pub unsafe fn inb(port: u16) -> u8 {
 	);
 	ret
 }
+
+/// Aligns `ptr` up if needed
+///
+/// # Safety
+/// The returned pointer may point to invalid memory.
+pub fn align_up<T>(ptr: *const T, align: usize) -> *const T {
+	debug_assert!(align.is_power_of_two());
+	let offset = ptr.align_offset(align);
+	unsafe { ptr.byte_add(offset) }
+}
+
+/// Aligns `ptr` down if needed
+///
+/// # Safety
+/// The returned pointer may point to invalid memory.
+pub fn align_down<T>(ptr: *const T, align: usize) -> *const T {
+	debug_assert!(align.is_power_of_two());
+	let offset = ptr.addr() & (align - 1);
+	unsafe { ptr.byte_sub(offset) }
+}
